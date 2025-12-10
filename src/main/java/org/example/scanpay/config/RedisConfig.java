@@ -1,6 +1,6 @@
 package org.example.scanpay.config;
 
-import org.example.scanpay.entity.QrSession;
+import org.example.scanpay.qr.entity.QrSession;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
