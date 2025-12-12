@@ -3,7 +3,6 @@ package org.example.scanpay.config;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
-import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
@@ -21,9 +20,10 @@ public class SecurityConfig {
                 .csrf(csrf -> csrf.disable())
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(
-                                "/api/merchant/register",
-                                "/api/customer/register",
-                                "/api/auth/login"
+                                "/api/auth/customer/login",
+                                "/api/auth/merchant/login",
+                                "/api/auth/customer/register",
+                                "/api/auth/merchant/register"
                         ).permitAll()
                         .anyRequest().authenticated()
                 );

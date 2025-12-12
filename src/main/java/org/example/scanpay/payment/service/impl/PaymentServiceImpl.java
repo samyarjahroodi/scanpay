@@ -1,123 +1,115 @@
 package org.example.scanpay.payment.service.impl;
 
 import lombok.RequiredArgsConstructor;
+import org.example.scanpay.common.audit.service.AuditLogService;
 import org.example.scanpay.common.exception.BadRequestException;
 import org.example.scanpay.common.exception.NotFoundException;
 import org.example.scanpay.customer.entity.Customer;
+import org.example.scanpay.customer.repository.CustomerRepository;
 import org.example.scanpay.merchant.entity.Merchant;
-import org.example.scanpay.payment.entity.TransactionLog;
-import org.example.scanpay.payment.repository.TransactionLogRepository;
+import org.example.scanpay.merchant.repository.MerchantRepository;
 import org.example.scanpay.payment.entity.Payment;
 import org.example.scanpay.payment.enums.PaymentStatus;
-import org.example.scanpay.payment.enums.TransactionEventType;
-import org.example.scanpay.customer.repository.CustomerRepository;
-import org.example.scanpay.merchant.repository.MerchantRepository;
 import org.example.scanpay.payment.repository.PaymentRepository;
 import org.example.scanpay.payment.service.PaymentService;
 import org.example.scanpay.qr.entity.QrSession;
-import org.springframework.data.redis.core.RedisTemplate;
+import org.example.scanpay.qr.service.QrService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
-import java.math.BigDecimal;
-import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
 public class PaymentServiceImpl implements PaymentService {
+    private static final Logger log =
+            LoggerFactory.getLogger(PaymentServiceImpl.class);
 
+    private final QrService qrService;
+    private final AuditLogService auditLogService;
     private final PaymentRepository paymentRepository;
     private final MerchantRepository merchantRepository;
-    private final TransactionLogRepository transactionLogRepository;
-    private final RedisTemplate<String, QrSession> qrSessionRedisTemplate;
-
-    private static final String QR_KEY_PREFIX = "qr:";
-    private static final Duration QR_TTL = Duration.ofMinutes(2);
     private final CustomerRepository customerRepository;
 
+
+    @Transactional
     @Override
-    public String generateQr(Long merchantId, BigDecimal amount) {
-        Merchant merchant = merchantRepository.findById(merchantId)
-                .orElseThrow(() -> new IllegalArgumentException("Merchant not found" + merchantId));
+    public Payment approvePayment(Long customerId, String qrToken) {
+        log.info("Customer {} is approving payment {}", customerId, qrToken);
+
+        QrSession qrSession = qrService.getQrSession(qrToken);
+        Payment payment = paymentRepository.findByQrToken(qrToken).
+                orElseThrow(() -> new NotFoundException("Payment not found"));
+
+        //Idempotency check: prevent double-processing
+        if (payment.getStatus() == PaymentStatus.PAID) {
+            log.warn("Payment {} already approved", payment.getPaymentId());
+            throw new BadRequestException("Payment already approved");
+        }
+
+        Customer customer = customerRepository.findById(customerId)
+                .orElseThrow(() -> new NotFoundException("Customer not found with id: " + customerId));
+
+        Merchant merchant = merchantRepository.findById(qrSession.getMerchantId())
+                .orElseThrow(() -> new NotFoundException("Merchant not found with id: " + qrSession.getMerchantId()));
+
+        log.warn("Insufficient balance for customer {}", customerId);
+        if (customer.getWalletBalance() == null) {
+            throw new BadRequestException("Customer wallet not initialized");
+        }
+
+        if (customer.getWalletBalance().compareTo(payment.getAmount()) < 0) {
+            log.warn("Insufficient balance for customer {}", customerId);
+
+            auditLogService.log(
+                    "PAYMENT_APPROVED",
+                    "CUSTOMER",
+                    customerId,
+                    "PAYMENT",
+                    payment.getPaymentId().toString(),
+                    "FAILED",
+                    "Insufficient balance"
+            );
 
 
-        Payment payment = new Payment();
-        payment.setMerchant(merchant);
-        payment.setAmount(amount);
-        payment.setStatus(PaymentStatus.PENDING);
-        payment.setCreatedAt(LocalDateTime.now());
+            throw new BadRequestException("Insufficient balance");
+        }
 
-        payment = paymentRepository.save(payment);
+        // Transfer money: debit customer, credit merchant
+        customer.setWalletBalance(customer.getWalletBalance().subtract(payment.getAmount()));
 
-        String token = UUID.randomUUID().toString();
+        if (merchant.getWalletBalance() == null) {
+            merchant.setWalletBalance(payment.getAmount());
+        } else {
+            merchant.setWalletBalance(merchant.getWalletBalance().add(payment.getAmount()));
+        }
 
-        payment.setQrToken(token);
+        // Update payment status
+        payment.setStatus(PaymentStatus.PAID);
+        payment.setCustomer(customer);
+        payment.setPaidAt(LocalDateTime.now());
+
+        customerRepository.save(customer);
+        merchantRepository.save(merchant);
         paymentRepository.save(payment);
 
-        LocalDateTime now = LocalDateTime.now();
-        LocalDateTime expireAt = now.plus(QR_TTL);
-
-        QrSession qrSession = new QrSession(
-                payment.getPaymentId(),
-                merchant.getMerchantId(),
-                amount,
-                token,
-                now,
-                expireAt
+        auditLogService.log(
+                "PAYMENT_APPROVED",
+                "CUSTOMER",
+                customerId,
+                "PAYMENT",
+                payment.getPaymentId().toString(),
+                "SUCCESS",
+                "Payment confirmed via QR"
         );
 
-        String redisKey = QR_KEY_PREFIX + token;
-        qrSessionRedisTemplate.opsForValue().set(redisKey, qrSession, QR_TTL);
+        qrService.deleteQrSession(qrToken);
 
-        logTransaction(payment, TransactionEventType.QR_CREATED, "QR generated with token " + token);
-
-        return token;
-
-    }
-
-    @Override
-    public QrSession getQrSession(String sessionId) {
-        String redisKey = QR_KEY_PREFIX + sessionId;
-        QrSession session = qrSessionRedisTemplate.opsForValue().get(redisKey);
-        if (session == null) {
-            throw new IllegalArgumentException("QR session expired or not valid.");
-        }
-
-        return session;
-
-    }
-
-    @Override
-    public Payment approvePayment(Long customerId, String sessionId) {
-
-        String redisKey = QR_KEY_PREFIX + sessionId;
-        QrSession session = qrSessionRedisTemplate.opsForValue().get(redisKey);
-
-        if (session == null) {
-            throw new NotFoundException("Payment not found for QR token: " + sessionId);
-        }
-
-        Payment payment = paymentRepository.findByQrToken(sessionId)
-                .orElseThrow(() -> new NotFoundException("Payment not found for QR token: " + sessionId));
-
-        coreFunction(payment, customerId);
-
-        logTransaction(payment, TransactionEventType.PAYMENT_CONFIRMED, "Payment confirmed via QR");
-
-        qrSessionRedisTemplate.delete(redisKey);
+        log.info("Payment {} approved successfully", payment.getPaymentId());
 
         return payment;
-    }
-
-    @Override
-    public void logTransaction(Payment payment, TransactionEventType eventType, String metadata) {
-        TransactionLog log = new TransactionLog();
-        log.setPayment(payment);
-        log.setEventType(eventType);
-        log.setEventTimestamp(LocalDateTime.now());
-        log.setMetadata(metadata);
-        transactionLogRepository.save(log);
 
     }
 
@@ -125,35 +117,6 @@ public class PaymentServiceImpl implements PaymentService {
     public Payment getPaymentByToken(String qrToken) {
         return paymentRepository.findByQrToken(qrToken)
                 .orElseThrow(() -> new NotFoundException("Payment not found"));
-    }
-
-    private void coreFunction(Payment payment, Long customerId) {
-        Customer customer = customerRepository.findById(customerId)
-                .orElseThrow(() -> new NotFoundException("Customer not found"));
-        BigDecimal amount = payment.getAmount();
-        Merchant merchant = payment.getMerchant();
-
-        if (customer.getWalletBalance().compareTo(payment.getAmount()) < 0) {
-            throw new BadRequestException("Insufficient balance");
-        }
-
-        //deduct money
-        customer.setWalletBalance(customer.getWalletBalance().subtract(amount));
-        customerRepository.save(customer);
-
-        //add money
-        if (merchant.getWalletBalance() == null) {
-            merchant.setWalletBalance(BigDecimal.ZERO);
-        }
-        merchant.setWalletBalance(merchant.getWalletBalance().add(amount));
-        merchantRepository.save(merchant);
-
-        //update payment
-        payment.setStatus(PaymentStatus.PAID);
-        payment.setCustomer(customer);
-        payment.setPaidAt(LocalDateTime.now());
-        paymentRepository.save(payment);
-
     }
 
 

@@ -34,7 +34,7 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     public LoginResponse loginCustomer(LoginRequest req) {
-        Customer customer = customerRepository.findByPhoneNumber(req.getEmailOrPhone())
+        Customer customer = customerRepository.findByPhoneNumber(req.getIdentifier())
                 .orElseThrow(() -> new UnauthorizedException("Invalid phone or password"));
 
         if (!passwordEncoder.matches(req.getPassword(), customer.getPassword())) {
@@ -51,11 +51,11 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     public LoginResponse loginMerchant(LoginRequest req) {
-        String input = req.getEmailOrPhone();
+        String input = req.getIdentifier();
         Merchant merchant;
 
         if (isEmail(input)) {
-            merchant = merchantRepository.findByPhoneNumber(req.getEmailOrPhone())
+            merchant = merchantRepository.findByPhoneNumber(req.getIdentifier())
                     .orElseThrow(() -> new UnauthorizedException("Invalid credentials"));
         } else {
             merchant = merchantRepository.findByPhoneNumber(input)
@@ -80,6 +80,7 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
+    @Transactional
     public CustomerResponse registerCustomer(CustomerRegisterRequest req) {
         //check duplicate phone number
         if (customerRepository.findByPhoneNumber(req.getPhoneNumber()).isPresent()) {
@@ -99,6 +100,7 @@ public class AuthServiceImpl implements AuthService {
     }
 
     @Override
+    @Transactional
     public MerchantResponse registerMerchant(MerchantRegisterRequest req) {
         if (req == null) {
             throw new NullPointerException("Merchant register request cannot be null");

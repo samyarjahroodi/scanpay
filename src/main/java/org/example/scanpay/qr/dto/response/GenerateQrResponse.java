@@ -7,5 +7,5 @@ import lombok.Data;
 @AllArgsConstructor
 public class GenerateQrResponse {
     private String qrToken;
-    private String qrUrl;
+    private String message;
 }

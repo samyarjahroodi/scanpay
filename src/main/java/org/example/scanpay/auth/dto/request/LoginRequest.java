@@ -5,9 +5,9 @@ import lombok.Data;
 
 @Data
 public class LoginRequest {
-    @NotBlank
-    private String emailOrPhone;
+    @NotBlank(message = "Phone or email is required")
+    private String identifier;
 
-    @NotBlank
+    @NotBlank(message = "Password is required")
     private String password;
 }

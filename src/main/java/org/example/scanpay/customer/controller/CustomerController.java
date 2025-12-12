@@ -1,14 +1,13 @@
 package org.example.scanpay.customer.controller;
 
 import lombok.RequiredArgsConstructor;
-import org.apache.coyote.BadRequestException;
-import org.example.scanpay.customer.service.impl.CustomerServiceImpl;
-import org.example.scanpay.customer.dto.request.CustomerRegisterRequest;
-import org.example.scanpay.customer.dto.response.CustomerResponse;
+import org.example.scanpay.common.response.ApiResponse;
 import org.example.scanpay.payment.entity.Payment;
-import org.example.scanpay.qr.entity.QrSession;
 import org.example.scanpay.payment.service.impl.PaymentServiceImpl;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequiredArgsConstructor
@@ -16,16 +15,10 @@ import org.springframework.web.bind.annotation.*;
 public class CustomerController {
 
     private final PaymentServiceImpl paymentService;
-    private final CustomerServiceImpl customerService;
-
-    @GetMapping("/session/{qrToken}")
-    public QrSession getQrSession(@PathVariable String qrToken) {
-        return paymentService.getQrSession(qrToken);
-    }
 
     @PostMapping("/{customerId}/approve/{qrToken}")
-    public Payment approvePayment(@PathVariable Long customerId, @PathVariable String qrToken) {
-        return paymentService.approvePayment(customerId, qrToken);
+    public ApiResponse<Payment> approvePayment(@PathVariable Long customerId, @PathVariable String qrToken) {
+        return ApiResponse.success(paymentService.approvePayment(customerId, qrToken));
     }
 
 }
